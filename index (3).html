@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bó hoa hồng 3D</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+#stage{position:relative;margin:auto;width:min(100vw,56.25vh);height:min(100vh,177.78vw);background:#07050a;touch-action:none}
+#stage canvas{position:absolute;left:0;width:100%}
+#gl{top:0;height:64.45%}
+#code{bottom:0;height:35.55%;pointer-events:none}
+#hint{position:fixed;top:12px;left:50%;transform:translateX(-50%);color:#fff;background:#c0102acc;padding:8px 16px;border-radius:20px;font:14px sans-serif;white-space:nowrap;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="gl"></canvas><canvas id="code"></canvas></div>
+<div id="hint">🔊 Chạm để bật nhạc</div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+<script id="main">
+const TAU=Math.PI*2,T=THREE;
+let seed=7;const rnd=(a=0,b=1)=>a+(b-a)*((seed=seed*16807%2147483647)/2147483647);
+const clamp=(v,a=0,b=1)=>v<a?a:v>b?b:v;
+const ease=v=>{v=clamp(v);return v*v*(3-2*v)};
+const V=(x,y,z)=>new T.Vector3(x,y,z);
+
+/* ---------- cảnh, máy quay, ánh sáng ---------- */
+const stage=document.getElementById('stage'),glc=document.getElementById('gl');
+const R=new T.WebGLRenderer({canvas:glc,antialias:true});
+R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
+R.outputEncoding=T.sRGBEncoding;R.setClearColor(0x07050a);
+const scene=new T.Scene(),cam=new T.PerspectiveCamera(36,576/660,.1,60);
+scene.add(new T.HemisphereLight(0xfff0ee,0x1a0a14,.38));
+const sun=new T.DirectionalLight(0xfff4ea,.85);sun.position.set(-2.5,5,4);sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);Object.assign(sun.shadow.camera,{left:-3,right:3,top:3,bottom:-3});
+sun.shadow.bias=-.0004;sun.shadow.normalBias=.015;sun.shadow.radius=3;scene.add(sun);
+const back=new T.DirectionalLight(0x9fb4ff,.55);back.position.set(3,2,-4);scene.add(back);
+const fill=new T.PointLight(0xff5040,.2,9);fill.position.set(1.5,.3,3);scene.add(fill);
+const bouquet=new T.Group();scene.add(bouquet);
+const mat=o=>new T.MeshStandardMaterial(Object.assign({side:T.DoubleSide,roughness:.55},o));
+const mesh=(geo,m,parent=bouquet)=>{const o=new T.Mesh(geo,m);o.castShadow=o.receiveShadow=true;parent.add(o);return o};
+const lin=c=>new T.Color(c).convertSRGBToLinear();
+
+/* mặt cong từ hàm f(u,v) -> [x,y,z,màu] */
+function surface(nu,nv,f){
+  const pos=[],col=[],idx=[];
+  for(let j=0;j<=nv;j++)for(let i=0;i<=nu;i++){const [x,y,z,c]=f(i/nu,j/nv);pos.push(x,y,z);if(c)col.push(c.r,c.g,c.b)}
+  for(let j=0;j<nv;j++)for(let i=0;i<nu;i++){const a=j*(nu+1)+i,b=a+nu+1;idx.push(a,b,a+1,b,b+1,a+1)}
+  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  if(col.length)g.setAttribute('color',new T.Float32BufferAttribute(col,3));
+  g.setIndex(idx);g.computeVertexNormals();return g;
+}
+function merge(list){
+  const pos=[],nor=[],col=[];
+  for(let g of list){g=g.toNonIndexed();pos.push(...g.attributes.position.array);nor.push(...g.attributes.normal.array);col.push(...g.attributes.color.array)}
+  const m=new T.BufferGeometry();
+  [['position',pos],['normal',nor],['color',col]].forEach(([n,a])=>m.setAttribute(n,new T.Float32BufferAttribute(a,3)));
+  return m;
+}
+
+/* ---------- bông hồng: từng cánh cong, mép cuộn ra ngoài ---------- */
+function roseGeo(){
+  const petals=[],deep=lin('#220003'),red=lin('#a80012'),lip=lin('#ee1c2c');
+  const N=30;
+  for(let i=0;i<N;i++){
+    const f=i/(N-1),th=i*2.39996+rnd(-.15,.15);
+    const rad=.07+.9*Math.pow(f,1.1),h=.82-.34*f+rnd(-.04,.04);
+    const span=f<.3?2.9:2.1-.5*f;
+    petals.push(surface(14,10,(u,v)=>{
+      const s=u*2-1,edge=1-.3*Math.pow(Math.abs(s),3);
+      const curl=Math.pow(clamp((v-.7)/.3),2)*f;
+      const r=rad*(.25+.75*Math.pow(Math.sin(v*Math.PI/2),.7))+.26*curl+.012*Math.sin(s*7+i)*v;
+      const y=h*Math.pow(v,1.15)*edge-.2*curl+.22*f*f*(1-v)*.3-.1*f;
+      const a=th+s*span/2*(.35+.65*Math.sin(v*Math.PI*.55));
+      const c=deep.clone().lerp(red,ease(v*1.15)).lerp(lip,clamp((v-.86)/.14)*.7);
+      return [r*Math.cos(a),y,r*Math.sin(a),c];
+    }));
+  }
+  return merge(petals);
+}
+const dome=(rho,th)=>V(1.36*rho*Math.cos(th),.08+.86*(1-rho*rho),1.36*rho*Math.sin(th));
+const roses=[],geos=[roseGeo(),roseGeo(),roseGeo()];
+const roseMat=mat({vertexColors:true,roughness:.62,emissive:0x140001});
+for(let i=0;i<55;i++){
+  const rho=Math.sqrt((i+.5)/55),th=i*2.39996;
+  const o=mesh(geos[i%3],roseMat);
+  const axis=V(1.15*rho*Math.cos(th),1,1.15*rho*Math.sin(th)).normalize();
+  o.quaternion.setFromUnitVectors(V(0,1,0),axis);o.rotateY(rnd(0,TAU));
+  roses.push({o,home:dome(rho,th).addScaledVector(axis,-.08),size:.285*rnd(.93,1.07),t:3.4+i/55*4});
+}
+
+/* ---------- lá có gân ---------- */
+const leafMat=mat({vertexColors:true,roughness:.45});
+function leafGeo(){
+  const a=lin('#0b3d14'),b=lin('#2f8a34'),vein=lin('#8fc36a');
+  return surface(12,20,(u,v)=>{
+    const s=u*2-1,w=.17*Math.pow(Math.sin(Math.PI*v),.8)*(1-.07*((v*14)%1));
+    const c=a.clone().lerp(b,v*.8+.2*Math.abs(s));
+    if(Math.abs(s)<.09||(Math.abs((v*6-Math.abs(s)*1.4)%1)<.1))c.lerp(vein,.3);
+    return [s*w,v*.66,.07*s*s-.1*v*v,c];
+  });
+}
+const leaf=leafGeo(),leaves=[];
+for(let i=0;i<22;i++){
+  const th=i/22*TAU+rnd(-.1,.1),rho=i%3?rnd(.9,1):rnd(.35,.8),o=mesh(leaf,leafMat);
+  const out=V(Math.cos(th),rnd(.45,.9),Math.sin(th)).normalize();
+  o.quaternion.setFromUnitVectors(V(0,1,0),out);
+  leaves.push({o,home:dome(rho,th).add(V(0,.02,0)),size:rnd(.85,1.1),t:5+i*.12});
+}
+
+/* ---------- giấy gói: nếp gấp + viền vàng răng cưa ---------- */
+const clip=new T.Plane(V(0,-1,0),-3);R.localClippingEnabled=true;
+const goldMat=mat({color:lin('#f2c15a'),metalness:.6,roughness:.28,emissive:lin('#4a3208'),clippingPlanes:[clip]});
+const saw=(q,n,ph)=>1-Math.abs(((q*n/TAU+ph)%1)*2-1);
+function wrap(y0,y1,r0,r1,tip,n,ph,color,opacity,gold){
+  const at=(q,v)=>{
+    const y=y0+(y1+tip*saw(q,n,ph)-y0)*v;
+    const r=r0+(r1-r0)*Math.pow(v,.8)*(1+.05*Math.sin(q*n*2+ph)*v)+.012*Math.sin(q*47)*v;
+    return V(r*Math.cos(q),y,r*Math.sin(q));
+  };
+  const m=mat({color:lin(color),roughness:.42,metalness:.15,transparent:opacity<1,opacity,clippingPlanes:[clip]});
+  mesh(surface(360,30,(u,v)=>{const p=at(u*TAU,v);return [p.x,p.y,p.z]}),m);
+  if(gold)for(const [v,th] of [[1,.02],[.93,.009]]){
+    const pts=[];for(let i=0;i<n*16;i++)pts.push(at(i/(n*16)*TAU,v).multiply(V(1.008,1,1.008)));
+    mesh(new T.TubeGeometry(new T.CatmullRomCurve3(pts,true,'catmullrom',.05),n*32,th,6,true),goldMat);
+  }
+}
+wrap(-2,.08,.2,1.66,.62,15,0,'#2b2229',1,true);
+wrap(-2,.16,.21,1.72,.34,15,.5,'#3a2d38',.55,true);
+wrap(-2.02,-2.75,.2,.68,.08,18,0,'#2b2229',1,false);
+for(const y of [-1.96,-2.03]){const o=mesh(new T.TorusGeometry(.232,.022,10,60),goldMat);o.rotation.x=Math.PI/2;o.position.y=y}
+
+/* ---------- nơ lụa đỏ viền vàng ---------- */
+const bow=new T.Group();bouquet.add(bow);
+const silk=mat({color:lin('#e0102a'),roughness:.26,metalness:.25,emissive:lin('#3a0006')});
+const trim=mat({color:lin('#f0bd55'),metalness:.6,roughness:.3,emissive:lin('#3d2905')});
+function ribbon(points){
+  const c=new T.CatmullRomCurve3(points.map(p=>V(...p))),n=90,w=.105;
+  const frame=u=>{const p=c.getPoint(u),t=c.getTangent(u),s=V(0,0,1).cross(t).normalize();return [p,s]};
+  mesh(surface(n,10,(u,v)=>{const [p,s]=frame(u),k=v*2-1;p.addScaledVector(s,k*w);p.z+=.06*(1-k*k);return [p.x,p.y,p.z]}),silk,bow);
+  for(const k of [-1,1]){
+    const pts=[];for(let i=0;i<=n;i++){const [p,s]=frame(i/n);pts.push(p.addScaledVector(s,k*w))}
+    mesh(new T.TubeGeometry(new T.CatmullRomCurve3(pts),n,.014,6),trim,bow);
+  }
+}
+for(const d of [-1,1]){
+  ribbon([[0,0,0],[d*.3,.23,.05],[d*.62,.27,0],[d*.76,.04,-.06],[d*.58,-.17,0],[d*.28,-.13,.05],[0,0,0]]);
+  ribbon([[0,0,0],[d*.14,-.2,.1],[d*.28,-.45,.08],[d*.5,-.68,.02]]);
+}
+const knot=mesh(new T.SphereGeometry(.14,32,24),silk,bow);knot.scale.set(1,1.1,.75);knot.position.z=.06;
+bow.position.set(0,-1.45,1.25);
+
+/* ---------- trăng, sao, cánh hoa rơi, hạt sáng ---------- */
+function tex(size,draw){const c=document.createElement('canvas');c.width=c.height=size;draw(c.getContext('2d'));const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;return t}
+const moonTex=tex(1024,m=>{
+  let g=m.createRadialGradient(512,512,300,512,512,512);g.addColorStop(0,'#ffffff77');g.addColorStop(1,'#ffffff00');m.fillStyle=g;m.fillRect(0,0,1024,1024);
+  m.beginPath();m.arc(512,512,340,0,TAU);m.fillStyle='#eeeef2';m.fill();m.clip();
+  for(let i=0;i<500;i++){const r=i<12?rnd(50,110):rnd(4,26),x=rnd(180,850),y=rnd(180,850);
+    g=m.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,'#7d7d8c30');g.addColorStop(.8,'#7d7d8c12');g.addColorStop(1,'#7d7d8c00');m.fillStyle=g;m.fillRect(x-r,y-r,2*r,2*r)}
+});
+const moon=new T.Sprite(new T.SpriteMaterial({map:moonTex,transparent:true,depthWrite:false}));scene.add(moon);
+const dot=tex(64,m=>{const g=m.createRadialGradient(32,32,0,32,32,32);g.addColorStop(0,'#fff');g.addColorStop(.3,'#fffc');g.addColorStop(1,'#fff0');m.fillStyle=g;m.fillRect(0,0,64,64)});
+function points(n,color,size,f){
+  const a=new Float32Array(n*3);for(let i=0;i<n;i++)a.set(f(i),i*3);
+  const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(a,3));
+  const o=new T.Points(g,new T.PointsMaterial({color,size,map:dot,transparent:true,depthWrite:false,blending:T.AdditiveBlending}));
+  o.frustumCulled=false;scene.add(o);return o;
+}
+points(500,0x9a8c90,.06,()=>[rnd(-9,9),rnd(-9,7),rnd(-9,-5)]);
+const sparks=points(70,0xffdf80,.055,()=>{const a=rnd(0,TAU),r=rnd(.3,2.2);return [r*Math.cos(a),rnd(-2,1.8),r*Math.sin(a)]});
+const dust=points(2600,0xd8a0a8,.045,()=>{const a=rnd(0,TAU),r=rnd(1.3,2.9);return [r*Math.cos(a),rnd(-.5,.5)+.12*Math.sin(a*3),r*Math.sin(a)]});
+const burst=points(260,0xffd870,.11,i=>{const a=i*2.39996,z=1-2*(i+.5)/260,r=Math.sqrt(1-z*z);return [r*Math.cos(a),z,r*Math.sin(a)]});
+const petalGeo=surface(6,6,(u,v)=>{const s=u*2-1;return [s*.09*Math.sin(Math.PI*(v*.8+.15)),v*.17-.08,.045*s*s+.02*v*v]});
+const petalMat=mat({color:lin('#e8132c'),emissive:lin('#520008')});
+const petals=Array.from({length:45},()=>({o:mesh(petalGeo,petalMat,scene),x:rnd(-2.8,2.8),y:rnd(0,7),z:rnd(-2,2),v:rnd(.25,.7),p:rnd(0,TAU),s:rnd(.4,.8)}));
+
+/* ---------- kéo để xoay ---------- */
+let drag=null,userRot=0,userTilt=0;
+stage.addEventListener('pointerdown',e=>drag=[e.clientX,e.clientY]);
+addEventListener('pointerup',()=>drag=null);addEventListener('pointercancel',()=>drag=null);
+addEventListener('pointermove',e=>{if(!drag)return;userRot+=(e.clientX-drag[0])*.01;userTilt=clamp(userTilt+(e.clientY-drag[1])*.004,-.35,.55);drag=[e.clientX,e.clientY]});
+
+/* ---------- khung code ---------- */
+const cc=document.getElementById('code'),g=cc.getContext('2d');
+function resize(){
+  const w=stage.clientWidth,h=stage.clientHeight,d=Math.min(devicePixelRatio||1,2);
+  R.setPixelRatio(d);R.setSize(w,h*660/1024,false);
+  cc.width=w*d;cc.height=h*364/1024*d;g.setTransform(cc.width/576,0,0,cc.height/364,0,0);
+}
+addEventListener('resize',resize);resize();
+const code=document.getElementById('main').textContent.split('\n').slice(1);
+function panel(t){
+  g.fillStyle='#050307';g.fillRect(0,0,576,364);
+  let n=(t/15*3600)|0,line=0;
+  while(line<code.length-1&&n>code[line].length){n-=code[line].length+1;line++}
+  g.font='11.5px "DejaVu Sans Mono",Consolas,Menlo,monospace';g.textBaseline='top';
+  const first=Math.max(0,line-19);
+  for(let i=first;i<=line;i++){
+    const y=20+(i-first)*16.4,s=i===line?code[i].slice(0,n):code[i];
+    g.globalAlpha=first&&i<first+2?.35+(i-first)*.3:1;
+    g.fillStyle='#665f6b';g.fillText(String(i+1).padStart(3),10,y);
+    let x=45;
+    for(const w of s.split(/(\/\*.*?\*\/|'[^']*'|\b(?:const|let|for|function|return|if|else|of)\b|\b\d*\.?\d+\b)/)){
+      g.fillStyle=/^\/\*/.test(w)?'#8a838f':/^'/.test(w)?'#a8d68a':/^(const|let|for|function|return|if|else|of)$/.test(w)?'#ff7b9c':/^\d*\.?\d+$/.test(w)?'#f0b46a':'#d8d4dc';
+      g.fillText(w,x,y);x+=g.measureText(w).width;
+    }
+    if(i===line&&(t*2|0)%2===0){g.fillStyle='#fff';g.fillRect(x+1,y,7,13)}
+  }
+  g.globalAlpha=1;
+}
+
+/* ---------- chuyển động ---------- */
+function fly(list,t){
+  for(const p of list){
+    const k=clamp((t-p.t)/1.4),e=1-ease(k);
+    p.o.visible=k>0;
+    const h=p.home,a=Math.atan2(h.z,h.x)-e*4,r=Math.hypot(h.x,h.z)+e*2.2;
+    p.o.position.set(r*Math.cos(a),h.y-e*.8,r*Math.sin(a));
+    p.o.scale.setScalar(p.size*(.15+.85*ease(k*1.3)));
+  }
+}
+function draw(t){
+  const zoom=ease((t-9.4)/2)-ease((t-12.2)/1.3);
+  const dist=8.7-2.8*zoom,pitch=.34+userTilt+.1*zoom,look=-.5+.95*zoom;
+  cam.position.set(0,look+dist*Math.sin(pitch),dist*Math.cos(pitch));cam.lookAt(0,look,0);
+  bouquet.rotation.y=userRot+.45*Math.sin(t*.5);
+  bouquet.updateMatrixWorld();
+  clip.constant=-2.8+4.2*ease((t-1.2)/2.2);
+  bouquet.visible=t>1.2;
+  fly(roses,t);fly(leaves,t);
+  const b=ease((t-8.5)/.9);bow.visible=b>0;bow.scale.setScalar(b*(1+.15*Math.sin(b*Math.PI)));
+  bow.rotation.y=-bouquet.rotation.y+userRot+.2*Math.sin(t*.5);
+  bow.position.set(1.25*Math.sin(bow.rotation.y),-1.45,1.25*Math.cos(bow.rotation.y));
+  const fwd=cam.getWorldDirection(V(0,0,0)),right=V(1,0,0),up=right.clone().cross(fwd);
+  moon.position.copy(cam.position).addScaledVector(fwd,16).addScaledVector(right,-2.7).addScaledVector(up,3.2);
+  moon.scale.setScalar(4.6);moon.material.opacity=ease(t/1.6);
+  dust.rotation.y=t*1.6;dust.position.y=-1.3+1.5*ease((t-1)/6);
+  dust.material.opacity=ease((t-.6)/1)*(1-ease((t-7.6)/1.2));
+  sparks.rotation.y=t*.15;sparks.material.opacity=ease((t-2)/1)*(.65+.35*Math.sin(t*3));
+  const k=(t-13)/1.8;burst.visible=k>0&&k<1;
+  if(burst.visible){burst.position.y=.4;burst.scale.setScalar(3*Math.sqrt(k));burst.material.opacity=1-k}
+  for(const p of petals){
+    p.o.visible=t>3.8;
+    p.o.position.set(p.x+.3*Math.sin(t+p.p),3.2-((p.y+(t-3.8)*p.v)%7),p.z);
+    p.o.rotation.set(t*1.3+p.p,t*.9,p.p);p.o.scale.setScalar(p.s);
+  }
+  R.render(scene,cam);panel(t);
+}
+/* ---------- nhạc: dùng nhac.mp3 nếu có, không thì tự tổng hợp ---------- */
+const hint=document.getElementById('hint');
+const song=new Audio('nhac.mp3');song.loop=true;
+let ac,started=false,useSynth=false;
+song.onerror=()=>{useSynth=true};
+function synth(){
+  ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+  const out=ac.createGain();out.gain.value=.5;out.connect(ac.destination);
+  const note=(m,at,dur,vol,type)=>{const o=ac.createOscillator(),v=ac.createGain();o.type=type;o.frequency.value=440*2**((m-69)/12);
+    v.gain.setValueAtTime(0,at);v.gain.linearRampToValueAtTime(vol,at+.02);v.gain.exponentialRampToValueAtTime(.001,at+dur);
+    o.connect(v).connect(out);o.start(at);o.stop(at+dur)};
+  const chords=[[48,64,67,72],[45,64,69,72],[41,65,69,72],[43,62,67,71]];
+  let next=ac.currentTime+.1,i=0;
+  setInterval(()=>{while(next<ac.currentTime+.6){
+    const c=chords[(i>>3)%4],s=i%8;
+    if(!s)note(c[0],next,2.6,.3,'sine');
+    note(c[[1,2,3,2,1,2,3,2][s]]+(s===6?12:0),next,1.1,.17,'triangle');
+    next+=.32;i++}},100);
+}
+async function play(){
+  if(started)return;
+  try{
+    if(!useSynth){try{await song.play()}catch(e){if(e.name==='NotAllowedError')throw e;useSynth=true}}
+    if(useSynth){ac=ac||new (window.AudioContext||window.webkitAudioContext)();await Promise.race([ac.resume(),new Promise((_,no)=>setTimeout(no,300))]);if(started)return;synth()}
+    started=true;hint.style.display='none';
+  }catch(e){}
+}
+play();
+let t0=performance.now();
+for(const ev of ['pointerdown','keydown','touchend'])addEventListener(ev,()=>{play()});
+stage.addEventListener('dblclick',()=>{t0=performance.now();userRot=userTilt=0}); /* nhấp đúp để xem lại */
+window.seek=null;
+(function loop(now){draw(window.seek??Math.max(0,((now||performance.now())-t0)/1000));requestAnimationFrame(loop)})();
+</script>
+</body>
+</html>
